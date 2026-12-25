@@ -79,28 +79,25 @@ enum AnisetteProvider {
             )
         }
 
+        func fetchAndStore(existingAdiBlob: Data?) async throws -> ALTAnisetteData {
+            let (anisetteData, newAdiBlob) = try await attempt(existingAdiBlob: existingAdiBlob)
+            if let freshBlob = newAdiBlob {
+                AnisetteConfigManager.shared.anisetteAdiBlob = freshBlob.base64EncodedString()
+            }
+            return anisetteData
+        }
+
+        let existingBlob = AnisetteConfigManager.shared.anisetteAdiBlob.flatMap { Data(base64Encoded: $0) }
         do {
-            let existingBlob = AnisetteConfigManager.shared.anisetteAdiBlob.flatMap { Data(base64Encoded: $0) }
-            let (anisetteData, newAdiBlob) = try await attempt(existingAdiBlob: existingBlob)
-            if let freshBlob = newAdiBlob {
-                AnisetteConfigManager.shared.anisetteAdiBlob = freshBlob.base64EncodedString()
-            }
-            return anisetteData
+            return try await fetchAndStore(existingAdiBlob: existingBlob)
         } catch {
-            // Community-verified remedy for Apple provisioning failures ("Apple PTM/TK
-            // endpoint returned HTTP 401", -22410, -45063, -29003; upstream #1745,
-            // #1790, #1793): a stale stored adi.pb makes Apple reject the provisioning
-            // exchange. Clear it (everything else is kept) and retry exactly once -
-            // the automatic equivalent of "Reset adi.pb". Bounded: at most one extra
-            // attempt, and only when a stored adi.pb existed and the fetch failed.
-            guard AnisetteConfigManager.shared.anisetteAdiBlob != nil else { throw error }
-            debugLog("[AnisetteProvider] Anisette fetch failed (\(error.localizedDescription)); clearing stored adi.pb and retrying once...")
-            AnisetteConfigManager.shared.anisetteAdiBlob = nil
-            let (anisetteData, newAdiBlob) = try await attempt(existingAdiBlob: nil)
-            if let freshBlob = newAdiBlob {
-                AnisetteConfigManager.shared.anisetteAdiBlob = freshBlob.base64EncodedString()
-            }
-            return anisetteData
+            // A stale adi.pb can make Apple reject the provisioning exchange (upstream #1745,
+            // #1790, #1793), so retry once without it. Only for an actual rejection: being
+            // offline must not cost the user a working identity. The stored adi.pb is left
+            // alone until the retry has produced a replacement.
+            guard existingBlob != nil, AnisetteRejection.isProvisioningRejected(error) else { throw error }
+            debugLog("[AnisetteProvider] Apple rejected the stored adi.pb (\(error.localizedDescription)); retrying once with fresh provisioning...")
+            return try await fetchAndStore(existingAdiBlob: nil)
         }
     }
 }

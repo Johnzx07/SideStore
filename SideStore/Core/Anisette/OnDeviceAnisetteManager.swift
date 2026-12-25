@@ -43,6 +43,10 @@ public actor OnDeviceAnisetteManager {
         provider.isReady()
     }
 
+    public func clearCache() {
+        provider.clearCache()
+    }
+
     public func fetchAnisetteData() async throws -> ALTAnisetteData {
         debugLog("[OnDeviceAnisetteManager] [Fetch] Fetching on-device Anisette headers...")
 

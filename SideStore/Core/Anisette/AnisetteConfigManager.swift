@@ -70,6 +70,21 @@ public actor AnisetteConfigManager {
         anisetteIdentifier = generated.uuidString
         return generated
     }
+
+    /// Forgets the whole anisette identity (adi.pb and device identifier), so the next fetch
+    /// presents a completely new one to Apple. Header overrides set by the user are kept.
+    /// Only call this while signing in: existing login tokens were issued to the old identity.
+    public func discardIdentity() async {
+        anisetteAdiBlob = nil
+        anisetteIdentifier = nil
+        AnisetteDataManager.shared.clearCache()
+        await OnDeviceAnisetteManager.shared.clearCache()
+
+        let config = loadConfig()
+        if config.customDeviceID?.isEmpty == false || config.customLocalUserID?.isEmpty == false {
+            debugLog("[AnisetteConfigManager] A custom Device Identifier or Local User ID override is set and will still be sent with the new identity.")
+        }
+    }
     
     private nonisolated var configFileURL: URL {
         let libraryDirectory = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!

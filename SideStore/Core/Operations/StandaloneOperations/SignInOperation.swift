@@ -21,6 +21,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
     
     private var appleIDEmailAddress: String?
     private var requiresPostAuthFlow = false
+    private static let maxIdentityAttempts = 5
     
     let signInHandler: SignInHandler
     let anisetteServerHandler: AnisetteServerHandler
@@ -145,23 +146,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
     private func signIn(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
         self.appleIDEmailAddress = appleID
         
-        let anisetteData = try await self.getAnisetteData()
-        let handler = self.signInHandler
-        
-        let xcodeVersion = await AnisetteConfigManager.shared.resolvedXcodeVersion()
-
-        let (account, session) = try await AuthManager.shared.signIn(
-            appleID: appleID,
-            password: password,
-            anisetteData: anisetteData,
-            xcodeVersion: xcodeVersion,
-            accountRepairHandler: { url, message in
-                await handler.accountRepair(url: url, message: message)
-            },
-            verificationHandler: { request in
-                try await handler.verificationCode(for: request)
-            }
-        )
+        let (account, session) = try await self.authenticateReplacingRefusedIdentities(appleID: appleID, password: password)
         
         AuthManager.shared.adsid = session.dsid
         AuthManager.shared.xcodeToken = session.authToken
@@ -169,6 +154,45 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         AuthManager.shared.password = password
         
         return (account, session)
+    }
+
+    /// Apple refuses some new anisette identities (-29004) before it looks at the password, and
+    /// keeps refusing them, so each refused identity is thrown away and sign-in retried with a
+    /// new one. Capped, because Apple may rate limit repeated attempts.
+    /// Needs proper testing on a real device.
+    private func authenticateReplacingRefusedIdentities(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
+        let handler = self.signInHandler
+        let xcodeVersion = await AnisetteConfigManager.shared.resolvedXcodeVersion()
+        var attempt = 1
+
+        while true {
+            let anisetteData = try await self.getAnisetteData()
+            do {
+                return try await AuthManager.shared.signIn(
+                    appleID: appleID,
+                    password: password,
+                    anisetteData: anisetteData,
+                    xcodeVersion: xcodeVersion,
+                    accountRepairHandler: { url, message in
+                        await handler.accountRepair(url: url, message: message)
+                    },
+                    verificationHandler: { request in
+                        try await handler.verificationCode(for: request)
+                    }
+                )
+            } catch {
+                guard AnisetteRejection.isIdentityRefused(error) else { throw error }
+                self.debugLog("[SignInOperation] Apple refused the anisette identity (attempt \(attempt) of \(Self.maxIdentityAttempts)). Discarding it.")
+
+                // Also after the last attempt, so the next tap on Sign In starts fresh.
+                await AnisetteConfigManager.shared.discardIdentity()
+
+                guard attempt < Self.maxIdentityAttempts else { throw error }
+                if self.isCancelled { throw OperationError.cancelled }
+                attempt += 1
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
     }
 
 
